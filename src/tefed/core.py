@@ -6,6 +6,7 @@ from __future__ import annotations
 
 from collections import Counter
 from copy import deepcopy
+from decimal import Decimal
 from hashlib import sha256
 import hmac
 import json
@@ -443,18 +444,24 @@ def descriptor_relevance(descriptor: Mapping, prototypes) -> list[float]:
     return [float(np.clip((1+(float(np.dot(z,_prototype(prototypes,m)))/norm if norm else 0.))/2,0.,1.)) for m in range(1,6)]
 
 
+def active_condition_families(candidate):
+    """Return active (severity, family index, attribute index) in descending severity order."""
+    families = [(candidate["attrs"][q], i, q) for i, q in enumerate((3, 2, 6, 1, 7))
+                if candidate["rule_flags"][i] and candidate["availability"][q]]
+    return sorted(families, key=lambda item: (-item[0], item[1]))
+
+
 def validation_loss_score(descriptor: Mapping, loss_lookup: Mapping | None) -> float:
     """Read a frozen validation artifact; require all values."""
     d = validate_descriptor(descriptor)
-    family_attrs = [3,2,6,1,7]
-    active = [(d["attrs"][q],i,q) for i,q in enumerate(family_attrs) if d["rule_flags"][i] and d["availability"][q]]
+    active = active_condition_families(d)
     if not active:
         return 0.
     if loss_lookup is None:
         raise ValueError("active descriptors require a frozen validation loss lookup artifact")
     if str(d["pattern"]) in loss_lookup:
         return _real(loss_lookup[str(d["pattern"])],"lookup loss",0.,1.)
-    _,family,q = min(active,key=lambda x:(-x[0],x[1]))
+    _,family,q = active[0]
     bins = attribute_bins(d["attrs"])
     base = loss_lookup.get("base",loss_lookup)
     family_base = base.get(FAMILIES[family]) if isinstance(base,Mapping) else base[family]
@@ -552,7 +559,7 @@ def variant_seed(run_seed,round_id,descriptor_id,specialist_id,variant_index) ->
     return int.from_bytes(sha256(b"\x1f".join(fields)).digest()[:4],"big")
 
 
-def verification_posterior(expert_probs: Mapping,route,weights,*,tau_cov: float=.8) -> dict:
+def verification_posterior(expert_probs: Mapping,route,weights,*,tau_cov: float=.8,source_class=None) -> dict:
     """Check coverage before renormalizing the posterior."""
     route,w=_route(route,weights)
     tau=_real(tau_cov,"tau_cov",0.,1.)
@@ -570,13 +577,34 @@ def verification_posterior(expert_probs: Mapping,route,weights,*,tau_cov: float=
         if classes is not None and len(p)!=classes:
             raise ValueError("expert class dimensions disagree")
         classes=len(p)
-        available.append((m,weight,p))
-    coverage=sum(weight for _,weight,_ in available)
-    result={"coverage":float(coverage),"posterior":None,"available_experts":[m for m,_,_ in available]}
-    if coverage<=0 or coverage<tau:
+        available.append((m,Decimal(str(weight)),p))
+    # Compare the recorded decimal weights at the inclusive coverage boundary.
+    recorded_mass=sum((weight for _,weight,_ in available), Decimal(0))
+    coverage=float(recorded_mass)
+    result={"coverage":coverage,"posterior":None,"available_experts":[m for m,_,_ in available]}
+    if not recorded_mass or recorded_mass<Decimal(str(tau)):
         return {**result,"passed":False,"reason":"coverage"}
-    posterior=[sum(w*p[c] for _,w,p in available)/coverage for c in range(classes)]
-    return {**result,"posterior":posterior,"passed":True,"reason":"covered"}
+    totals=[sum(weight*Decimal(str(p[c])) for _,weight,p in available) for c in range(classes)]
+    if source_class is not None and 0<=source_class<classes:
+        alternative=max(value for c,value in enumerate(totals) if c!=source_class)
+        result["margin"]=float((totals[source_class]-alternative)/recorded_mass)
+    return {**result,"posterior":[float(value/recorded_mass) for value in totals],
+            "passed":True,"reason":"covered"}
+
+
+def _target_route_posterior(outputs, descriptor, target_box, config, n_classes=None):
+    route, weights = descriptor["route"], descriptor["weights"]
+    matched = {str(head): associate_hypothesis(_outputs_get(outputs, head), target_box)
+               for head in route}
+    probabilities = {head: item["posterior"] for head, item in matched.items() if item is not None}
+    dimensions = {len(p) for p in probabilities.values()}
+    if n_classes is not None:
+        dimensions.add(n_classes)
+    if len(dimensions) > 1:
+        return matched, {"passed": False, "reason": "invalid_posterior_dimension",
+                         "coverage": None, "posterior": None}
+    return matched, verification_posterior(probabilities, route, weights, tau_cov=_cfg(config, "tau_cov"),
+                                          source_class=descriptor["source_class"])
 
 
 def fidelity_audit(descriptor: Mapping,measured_attrs=None,*,evaluated=False,
@@ -630,7 +658,7 @@ def descriptor_fidelity(measured_attrs,descriptor: Mapping) -> dict:
 
 
 def verify_case(variant: Mapping,descriptor: Mapping,expert_outputs: Mapping,
-                config: Mapping | None=None,state_lookup: Mapping | None=None) -> dict:
+                config: Mapping | None=None,state_lookup: Mapping | None=None,*,n_classes=None) -> dict:
     """Apply five retention gates using target geometry and the fixed source route.
 
     Require variant id, target_box, attrs_measured[8], and geometry, with
@@ -648,29 +676,30 @@ def verify_case(variant: Mapping,descriptor: Mapping,expert_outputs: Mapping,
     if not any(d["mask"]):
         return finish("empty_fidelity_mask")
     target=_box(variant["target_box"])
-    associated={str(m):associate_hypothesis(_outputs_get(expert_outputs,m),target) for m in d["route"]}
-    posterior=verification_posterior({m:out["posterior"] if out is not None else None for m,out in associated.items()},d["route"],d["weights"],tau_cov=_cfg(config,"tau_cov"))
+    associated,posterior=_target_route_posterior(expert_outputs,d,target,config,n_classes)
     result.update(coverage=posterior["coverage"],posterior=posterior["posterior"])
     if not posterior["passed"]:
-        return finish("coverage")
+        return finish(posterior["reason"])
     p=posterior["posterior"]
     source=d["source_class"]
     if source>=len(p):
         return finish("invalid_source_class")
-    margin=p[source]-max(p[i] for i in range(len(p)) if i!=source)
+    margin=posterior["margin"]
     agreement=expert_agreement(associated,d["route"],d["weights"])
     result.update(margin=float(margin),agreement=agreement)
     try:
         geometry=_real(variant.get("geometry"),"geometry",0.,1.)
     except ValueError:
-        return finish("undefined_geometry")
+        geometry=None
     fidelity=descriptor_fidelity(variant.get("attrs_measured",[None]*8),d)
     result.update(geometry=geometry,fidelity=fidelity["fidelity"],fidelity_audit=fidelity["audit"])
-    if not fidelity["valid"]:
-        return finish(fidelity["reason"])
     gates=[("margin",_cfg(config,"tau_cls")),("agreement",_cfg(config,"tau_e")),
            ("geometry",_cfg(config,"verification_geometry_threshold")),("fidelity",_cfg(config,"tau_r"))]
     for key,threshold in gates:
+        if key=="geometry" and geometry is None:
+            return finish("undefined_geometry")
+        if key=="fidelity" and not fidelity["valid"]:
+            return finish(fidelity["reason"])
         if result[key]<_real(threshold,key+" threshold",0.,1.):
             return finish(key)
     return finish("retained",True)

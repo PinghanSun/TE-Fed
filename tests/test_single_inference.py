@@ -66,7 +66,7 @@ class SingleInferenceTests(unittest.TestCase):
             self.assertEqual(sample['targets'], [])
             self.assertTrue(sample['ignore_labels'])
             self.assertEqual(state, STATE)
-            self.assertEqual(kwargs, {'round_id': 0, 'experts': True})
+            self.assertEqual(kwargs, {'round_id': 0, 'experts': True, 'for_evaluation': True})
             self.assertEqual(config['experiment']['device'], 'cpu')
             return {'candidates': deepcopy(self.candidates)}
 

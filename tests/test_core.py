@@ -179,6 +179,15 @@ class CoreDecisionTests(unittest.TestCase):
         self.assertAlmostEqual(passed["coverage"],.8)
         self.assertAlmostEqual(passed["posterior"][0],.825)
 
+    def test_recorded_weights_at_and_below_coverage_boundary(self):
+        responses={0:[.75,.25],1:[.75,.25]}
+        at=verification_posterior(responses,[0,1,2],[.7,.1,.2])
+        below=verification_posterior(responses,[0,1,2],[.6999999999999999,.1,.2000000000000001])
+        self.assertTrue(at["passed"])
+        self.assertEqual(at["coverage"],.8)
+        self.assertFalse(below["passed"])
+        self.assertIsNone(below["posterior"])
+
     def test_fidelity_one_active_measurement_and_missing_failure(self):
         attrs=[0]*8;attrs[3]=.5
         d=descriptor(attrs=attrs,flags=[0]*5)

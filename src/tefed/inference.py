@@ -167,7 +167,7 @@ def run_inference(checkpoint, calibration, rgb, depth, nir, sample_id, client_id
     before = (_module_digest(model), _module_digest(router))
     with torch.no_grad():
         assessment = assess_frame(model, router, sample, state, artifact, config,
-                                  round_id=round_id, experts=True)
+                                  round_id=round_id, experts=True, for_evaluation=True)
     if before != (_module_digest(model), _module_digest(router)) or state != frozen_state or states != states_before:
         raise RuntimeError('Inference changed model/router parameters, buffers or frozen client state')
     predictions = []

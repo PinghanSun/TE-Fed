@@ -18,6 +18,12 @@ Create a JSON manifest with `class_names`, `records`, `calibration_ids` and `vie
 - `calibration_ids`: an explicit list of validation IDs. Give every participating client a validation pool.
 - `views`: explicit ID lists for `participating`, `unseen`, `new-client`, `hard`. The first three use `test` records; Hard uses `hard` records. Set `require_equal_standard_views=false` when New-client has separate IDs.
 
+## Evaluation panels
+
+For a primary run, use the saved panel for the corresponding dataset and block. Set the four `views` lists to its observation IDs and supply its saved ground-truth boxes as the labels on those evaluation records. Each view must contain 512 annotated objects. Participating and Unseen share observations and annotations. New-client uses separate held-out observations. Use the same manifest for every method within the block. For full-pool evaluation, supply the full evaluation labels and IDs in a separate manifest, omit `evaluation.panel_objects` and use a separate output directory.
+
+Benchmark inference and standalone AP evaluation use a score floor of 0.001. The evaluator ranks detections by confidence across classes and retains up to 100 per image. The training and calibration candidate threshold is configured separately. To rescore exported predictions, call `tefed.metrics.evaluate_jsonl(manifest, prediction_path, view=view_name)` with the matching dataset manifest and adjacent `evaluation_manifest.json`. The export records its AP confidence floor and per-image limit. For older exports with a custom limit, pass the original `max_detections` value explicitly.
+
 ## Tomato inputs
 
 Pair RGB, depth and NIR by observation ID. RGB is uint8. Depth is uint16 millimetres: zero, nonfinite or nonpositive pixels are invalid. Loading preserves validity and divides float32 depth by `model.depth_scale=65535.0`, clipping to `[0,1]`.

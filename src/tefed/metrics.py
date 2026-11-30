@@ -8,12 +8,16 @@ from collections import defaultdict
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 import json
+import hashlib
 import math
 import numbers
 
 import numpy as np
 
-from .data import Annotation, Manifest, _identifier, canonical_split, parse_annotation
+from .data import Annotation, Manifest, _identifier, canonical_split, canonical_view, parse_annotation
+
+
+AP_MIN_SCORE = 0.001
 
 
 def box_iou(box: Sequence[float], boxes: Sequence[Sequence[float]] | np.ndarray) -> np.ndarray:
@@ -53,6 +57,11 @@ def _normalize_rows(rows: Mapping[str | int, Sequence[Mapping[str, Any] | Annota
                 if isinstance(score, bool) or not isinstance(score, numbers.Real) or not math.isfinite(score) or not 0 <= score <= 1:
                     raise ValueError(f"Prediction for {uid!r} needs a finite score in [0, 1]")
                 item["score"] = float(score)
+                if "source_order" in value:
+                    order = value["source_order"]
+                    if isinstance(order, bool) or not isinstance(order, numbers.Integral) or order < 0:
+                        raise ValueError("source_order must be a nonnegative integer")
+                    item["source_order"] = int(order)
             boxes.append(item)
         out[uid] = boxes
     return out
@@ -79,7 +88,7 @@ def evaluate_detection(
 
     Entries contain box/class_id and prediction score; use [] for no detections.
     ID sets must match unless strict_ids=False allows missing predictions.
-    Extra prediction IDs are rejected. max_detections applies per image/class."""
+    Extra prediction IDs are rejected. Retain scores >= 0.001 and the top detections per image across classes."""
     gt = _normalize_rows(targets, predictions=False)
     pred = _normalize_rows(predictions, predictions=True)
     extra = set(pred) - set(gt)
@@ -100,36 +109,47 @@ def evaluate_detection(
                      {x["class_id"] for rows in pred.values() for x in rows})
     per_class: dict[str, dict[str, Any]] = {}
     counts_raw = sum(len(rows) for rows in pred.values())
+    orders = [row["source_order"] for rows in pred.values() for row in rows if "source_order" in row]
+    if orders and (len(orders) != counts_raw or len(set(orders)) != counts_raw):
+        raise ValueError("source_order must be unique and present on every prediction when supplied")
+    retained = {}
+    for uid, rows in pred.items():
+        eligible = (row for row in rows if row["score"] >= AP_MIN_SCORE)
+        retained[uid] = sorted(eligible, key=lambda row: (-row["score"], row.get("source_order", 0)))[:max_detections]
     total_used = 0
     for cls in classes:
         gt_by_image = {uid: [x["box"] for x in rows if x["class_id"] == cls] for uid, rows in gt.items()}
         n_gt = sum(len(rows) for rows in gt_by_image.values())
         detection_rows = []
         for uid in sorted(gt):
-            candidates = [(i, x) for i, x in enumerate(pred.get(uid, [])) if x["class_id"] == cls]
-            candidates.sort(key=lambda pair: (-pair[1]["score"], pair[0]))
-            detection_rows.extend((x["score"], uid, i, x["box"]) for i, x in candidates[:max_detections])
-        detection_rows.sort(key=lambda row: (-row[0], row[1], row[2]))
+            detection_rows.extend((row["score"], row.get("source_order", 0), uid, i, row["box"])
+                                  for i, row in enumerate(retained.get(uid, [])) if row["class_id"] == cls)
+        detection_rows.sort(key=lambda row: (-row[0], row[1], row[2], row[3]))
         total_used += len(detection_rows)
         aps = {}
         counts = {}
-        for threshold in thresholds:
-            matched = {uid: np.zeros(len(boxes), dtype=bool) for uid, boxes in gt_by_image.items()}
-            tp = np.zeros(len(detection_rows), dtype=np.float64)
-            for index, (_, uid, _, box) in enumerate(detection_rows):
-                overlaps = box_iou(box, gt_by_image[uid])
-                if len(overlaps):
-                    overlaps[matched[uid]] = -1
-                    # Match COCO ties: the later GT index wins equal IoU.
-                    best = len(overlaps) - 1 - int(np.argmax(overlaps[::-1]))
-                    if overlaps[best] >= threshold - 1e-12:
-                        matched[uid][best] = True
-                        tp[index] = 1
-            fp = 1 - tp
+        grid = np.asarray(thresholds)
+        columns = np.arange(len(grid))
+        hits = np.zeros((len(detection_rows), len(grid)), dtype=bool)
+        matched = {uid: np.zeros((len(boxes), len(grid)), dtype=bool)
+                   for uid, boxes in gt_by_image.items() if boxes}
+        for index, (_, _, uid, _, box) in enumerate(detection_rows):
+            if uid not in matched:
+                continue
+            overlaps = box_iou(box, gt_by_image[uid])
+            # Each threshold has its own set of available GTs. On a tie, take the first.
+            available = np.where(matched[uid], -1.0, overlaps[:, None])
+            best = np.argmax(available, axis=0)
+            hit = available[best, columns] >= grid
+            hits[index] = hit
+            matched[uid][best[hit], columns[hit]] = True
+        for column, threshold in enumerate(thresholds):
+            tp = hits[:, column]
+            fp = ~tp
             key = f"{threshold:.2f}"
             if n_gt:
                 recall = np.cumsum(tp) / n_gt
-                precision = np.cumsum(tp) / np.maximum(1, np.cumsum(tp + fp))
+                precision = np.cumsum(tp) / np.arange(1, len(tp) + 1)
                 aps[key] = _ap(recall, precision)
             else:
                 aps[key] = None
@@ -154,26 +174,51 @@ def evaluate_detection(
               "num_ground_truth": sum(len(v) for v in gt.values()), "num_predictions": counts_raw,
               "num_predictions_evaluated": total_used, "classes_with_ground_truth":
               sum(r["num_ground_truth"] > 0 for r in per_class.values()),
-              "iou_thresholds": thresholds, "max_detections_per_image_class": max_detections}
+              "iou_thresholds": thresholds, "max_detections_per_image": max_detections, "min_confidence": AP_MIN_SCORE}
     return result
+
+
+def _saved_view_targets(manifest, path, view, targets, metadata):
+    """Map manifest annotations into the same frame as the exported detections."""
+    from .data import map_boxes, transform_unseen_boxes
+    from .evaluation_manifest import identity_sha256
+
+    if metadata.get("manifest_sha256") != identity_sha256(manifest.as_dict()):
+        raise ValueError("Prediction and annotation manifests differ")
+    with path.open("rb") as stream:
+        if hashlib.file_digest(stream, "sha256").hexdigest() != metadata["prediction_files"][view]["sha256"]:
+            raise ValueError("Prediction file differs from the evaluation manifest")
+    evidence = metadata["views"][view]
+    geometry = {row["id"]: row["letterbox"] for row in evidence["records"]}
+    if len(geometry) != len(evidence["records"]) or set(geometry) != set(targets):
+        raise ValueError("Prediction view and ground-truth identities differ")
+    perturbation = evidence["transform"].get("unseen") or {}
+    for uid, labels in targets.items():
+        transform = geometry[uid]
+        boxes = map_boxes([label["box"] for label in labels], transform)
+        mapped = [dict(label, box=box.tolist()) for label, box in zip(labels, boxes)]
+        width, height = transform["size"]
+        dx = round(perturbation.get("translate_x", 0) * width)
+        dy = round(perturbation.get("translate_y", 0) * height)
+        targets[uid] = transform_unseen_boxes(mapped, width, height, dx, dy, perturbation.get("horizontal_flip", False))
+    return targets
 
 
 def evaluate_jsonl(manifest: Manifest, prediction_path: str | Path, *, split: str = "test",
                    client_id: str | int | None = None, view: str | None = None,
-                   max_detections: int = 100) -> dict[str, Any]:
+                   max_detections: int | None = None) -> dict[str, Any]:
     """Read one {id, predictions:[{box, class_id, score}]} record per identity.
 
-    IDs must match the split/client or view. Boxes use original normalized
-    image coordinates; the unlabeled adaptation stream is not evaluated."""
+    Untagged boxes use original normalized coordinates. For native letterbox
+    exports, supply the named view and its adjacent evaluation_manifest.json.
+    The saved detection cap applies by default. Older exports without a saved
+    cap use 100 unless the caller supplies the original cap."""
     split = canonical_split(split)
     if split not in {"test", "hard", "validation"}:
         raise ValueError("Evaluation accepts validation, test or hard splits only")
     if view is not None:
-        views = manifest.metadata.get("views", {})
-        if view not in views:
-            raise ValueError(f"Manifest has no explicit view {view!r}")
-        ids = set(str(x) for x in views[view])
-        records = [r for r in manifest.records if r.id in ids]
+        view = canonical_view(view)
+        records = manifest.by_view(view)
         if client_id is not None:
             raise ValueError("A named view already defines its IDs; do not filter it by client")
     else:
@@ -182,6 +227,7 @@ def evaluate_jsonl(manifest: Manifest, prediction_path: str | Path, *, split: st
         raise ValueError("The evaluation selection is empty")
     targets = {r.id: [a.as_dict() for a in r.labels] for r in records}
     predictions = {}
+    coordinates = set()
     with Path(prediction_path).open("r", encoding="utf-8-sig") as stream:
         for n, line in enumerate(stream, 1):
             if not line.strip():
@@ -196,7 +242,28 @@ def evaluate_jsonl(manifest: Manifest, prediction_path: str | Path, *, split: st
             if uid in predictions:
                 raise ValueError(f"Duplicate prediction identity {uid!r}")
             predictions[uid] = row["predictions"]
-    return evaluate_detection(targets, predictions, max_detections=max_detections)
+            system = row.get("coordinate_system", "original-normalized-xyxy")
+            if system not in ("original-normalized-xyxy", "letterbox-normalized-xyxy"):
+                raise ValueError(f"Unsupported prediction coordinate system {system!r}")
+            if system == "letterbox-normalized-xyxy" and (view is None or row.get("view") != view):
+                raise ValueError("Native prediction exports require their matching named view")
+            coordinates.add(system)
+    if len(coordinates) > 1:
+        raise ValueError("Prediction coordinate systems differ within a view")
+    if "letterbox-normalized-xyxy" in coordinates:
+        path = Path(prediction_path)
+        metadata = json.loads(path.with_name("evaluation_manifest.json").read_text(encoding="utf-8"))
+        targets = _saved_view_targets(manifest, path, view, targets, metadata)
+        if "ap_protocol" in metadata:
+            protocol = metadata["ap_protocol"]
+            if protocol["min_confidence"] != AP_MIN_SCORE:
+                raise ValueError("Saved AP confidence floor differs from the evaluator")
+            cap = protocol.get("max_detections_per_image")
+            if type(cap) is not int or cap < 1:
+                raise ValueError("Invalid per-image detection limit in the evaluation manifest")
+            if max_detections is None:
+                max_detections = cap
+    return evaluate_detection(targets, predictions, max_detections=100 if max_detections is None else max_detections)
 
 
 def aggregate_seed_metrics(seed_results: Mapping[str | int, Mapping[str, float]] | Sequence[Mapping[str, Any]], *,

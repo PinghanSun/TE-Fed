@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "te-fed-experiments"
-version = "2.6.5.dev0"
+version = "2.6.5.dev5"
 description = "TE-Fed reference implementation for federated semi-supervised multimodal object detection"
 readme = "README.md"
 authors = [{name = "Pinghan Sun"}, {name = "Wenquan Jin"}]

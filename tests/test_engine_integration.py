@@ -85,6 +85,15 @@ class NativeEngineIntegrationTests(unittest.TestCase):
                 self.assertEqual(row["reuse_selected_ids"][client], [])
                 self.assertTrue(all(t < row["round_index"] for t in row["selected_creation_rounds"][client]))
 
+    def test_matched_decisions_are_saved_per_client_before_training(self):
+        path=Path(self.result["output_dir"]) / "reuse_decisions.jsonl"
+        rows=[json.loads(line) for line in path.read_text().splitlines()]
+        self.assertEqual([(row["round_index"], row["client_id"]) for row in rows],
+                         [(t, client) for t in (0,1) for client in ("client0","client1")])
+        for row in rows:
+            self.assertEqual(row["audit"],[])
+            self.assertEqual(set(row["state"]),{"q","p","h"})
+
     def test_round_monitoring_is_read_only_and_matches_final_evaluation(self):
         output=Path(self.result['output_dir'])
         rows=[json.loads(line) for line in (output/'monitoring.jsonl').read_text(encoding='utf-8').splitlines()]
@@ -107,9 +116,14 @@ class NativeEngineIntegrationTests(unittest.TestCase):
         self.assertEqual(set(self.result["metrics"]), views)
         output_dir = Path(self.result["output_dir"])
         self.assertTrue((output_dir / "metrics.json").is_file())
+        from tefed.metrics import evaluate_jsonl
+        from tefed.data import load_manifest
+        manifest = load_manifest(self.config["experiment"]["manifest"])
         for view in views:
             path = output_dir / "predictions" / f"{view}.jsonl"
             self.assertTrue(path.is_file(), view)
+            replay = evaluate_jsonl(manifest, path, view=view)
+            self.assertEqual(replay, self.result["metrics"][view])
             rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line]
             self.assertEqual(len(rows), 2)
             self.assertEqual(len({row["id"] for row in rows}), 2)

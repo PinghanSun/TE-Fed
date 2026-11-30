@@ -95,7 +95,7 @@ class WorkerService:
         if not isinstance(self.secret, bytes) or len(self.secret) < 32:
             raise ValueError('Transport key must contain at least 32 bytes')
         self.manifest = load_manifest(config['experiment']['manifest'], strict_files=True)
-        validate_manifest_config(self.config, self.manifest)
+        validate_manifest_config(self.config, self.manifest, client_partition=True)
         self.calibration = json.loads(Path(config['experiment']['calibration']).read_text(encoding='utf-8'))
         self.cache = Path(cache_dir).resolve()
         self.cache.mkdir(parents=True, exist_ok=True)

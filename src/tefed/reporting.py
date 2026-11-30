@@ -695,7 +695,7 @@ def qualitative_comparison(manifest_path, view, ids, predictions, output, *, ima
     manifest=load_manifest(manifest_path,strict_files=False)
     if view not in {'participating','unseen','new-client','hard'}:
         raise ValueError('Choose an explicit participating/unseen/new-client/hard view')
-    views={str(name).lower().replace('_','-'):members for name,members in manifest.metadata.get('views',{}).items()}
+    views=manifest.explicit_views
     if view not in views:
         raise ValueError('Qualitative comparison requires explicit manifest view membership')
     members=set(map(str,views[view])); ids=list(map(str,ids))

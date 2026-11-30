@@ -10,6 +10,7 @@ from pathlib import Path
 import numpy as np
 
 from . import __version__
+from .metrics import AP_MIN_SCORE
 
 
 def _canonical(value):
@@ -110,9 +111,8 @@ def build_evaluation_manifest(model,router,manifest,states,calibration,config,re
     bn_digests={str(client):identity_sha256(values) for client,values in (client_bn or {}).items()}
     state_digests={str(client):identity_sha256(values) for client,values in states.items()}
     prior_digest=identity_sha256(prior)
-    specified={str(key).lower().replace('_','-'):list(map(str,value)) for key,value in manifest.metadata.get('views',{}).items()}
     for view,records in records_by_view.items():
-        expected_ids=specified.get(view,[record.id for record in manifest.by_split('hard' if view=='hard' else 'test')])
+        expected_ids=[record.id for record in manifest.by_view(view)]
         validate_records(records,manifest,config,view,expected_ids)
         annotated=[]
         for record in records:
@@ -153,6 +153,8 @@ def build_evaluation_manifest(model,router,manifest,states,calibration,config,re
             prediction_files[view]={'path':path.name,'sha256':digest,'bytes':path.stat().st_size}
     return {'schema_version':1,'software_version':__version__,'seed':int(config.get('experiment',{}).get('seed',0)),
             'prediction_files':prediction_files,
+            'ap_protocol':{'min_confidence':AP_MIN_SCORE,
+                           'max_detections_per_image':int(config.get('evaluation',{}).get('max_detections',100))},
             'coordinate_system':'letterbox-normalized-xyxy','head_mode':'general-plus-top2' if method in {'tefed','generic_hc','server_moe'} else 'general',
             'normalization':{'RGB':'float32 / 255','depth':'clip(sensor_units / depth_scale, 0, 1)',
                 'depth_scale':float(config.get('model',{}).get('depth_scale',1.)),

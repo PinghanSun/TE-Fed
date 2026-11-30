@@ -29,6 +29,27 @@ def record(uid="a", split="labeled", client="c1", **kwargs):
 
 
 class ManifestTests(unittest.TestCase):
+    def test_saved_panel_count_and_cold_start_identities(self):
+        from tefed.data import validate_panel_views
+        records = [record("a", "test"), record("b", "test"), record("h", "hard")]
+        views = {"participating": ["a"], "unseen": ["a"], "new-client": ["b"], "hard": ["h"]}
+        m = validate_manifest(records, metadata={"views": views})
+        validate_panel_views(m, 1)
+        with self.assertRaisesRegex(ValueError, "expected 512"):
+            validate_panel_views(m, 512)
+        for key in ("unseen", "new-client"):
+            bad = dict(views, **{key: ["b" if key == "unseen" else "a"]})
+            with self.assertRaises(ValueError):
+                validate_panel_views(validate_manifest(records, metadata={"views": bad}), 1)
+
+    def test_unseen_rgb_only_transform_preserves_float_nir(self):
+        nir = np.full((4, 4), .625, dtype=np.float32)
+        sample = {"rgb": np.full((4, 4, 3), 100, dtype=np.uint8), "nir": nir}
+        result = apply_unseen(sample, identity="a", perturbation={"rgb_brightness": .65})
+        np.testing.assert_array_equal(result["nir"], nir)
+        self.assertEqual(result["nir"].dtype, nir.dtype)
+        np.testing.assert_array_equal(result["rgb"], 65)
+
     def test_duplicate_uid_and_rgb_cannot_cross_splits_or_clients(self):
         with self.assertRaisesRegex(ValueError, "Duplicate identity"):
             validate_manifest([record(), record(split="test", client="c2")])
@@ -181,6 +202,24 @@ class GeometryTests(unittest.TestCase):
 
 
 class DetectionMetricTests(unittest.TestCase):
+    def test_score_floor_is_inclusive_and_cap_is_shared_across_classes(self):
+        gt = {"a": [target()]}
+        for score, ap in ((0.0005, 0), (0.001, 1)):
+            with self.subTest(score=score):
+                self.assertEqual(evaluate_detection(gt, {"a": [prediction(score=score)]})["AP50"], ap)
+        rows = [prediction(cls=1, score=.95)] * 60 + [prediction()] * 60
+        result = evaluate_detection(gt, {"a": rows})
+        self.assertEqual((result["num_predictions"], result["num_predictions_evaluated"]), (120, 100))
+        self.assertEqual(result["per_class"]["0"]["num_predictions"], 40)
+        self.assertEqual(result["max_detections_per_image"], 100)
+
+    def test_matching_uses_independent_assignments_across_iou_thresholds(self):
+        gt = {"frame": [target((0, 0, 1, 1))]}
+        detections = {"frame": [prediction((0, 0, .6, 1), score=.9), prediction((0, 0, 1, 1), score=.8)]}
+        result = evaluate_detection(gt, detections, iou_thresholds=[.50, .75])
+        self.assertEqual(result["AP50"], 1.0)
+        self.assertEqual(result["AP75"], .5)
+
     def test_perfect_and_absent_predictions(self):
         gt = {"a": [target()], "b": [target(cls=1)]}
         r = evaluate_detection(gt, {"a": [prediction()], "b": [prediction(cls=1)]})
@@ -198,6 +237,14 @@ class DetectionMetricTests(unittest.TestCase):
         p = [prediction((.6, .6, .9, .9), score=.99), prediction(score=.5)]
         self.assertAlmostEqual(evaluate_detection({"a": [target()]}, {"a": p})["AP50"], .5)
 
+    def test_equal_confidence_uses_global_saved_row_order(self):
+        gt = {"a": [], "b": [target()]}
+        pred = {"a": [dict(prediction(), source_order=1)], "b": [dict(prediction(), source_order=0)]}
+        self.assertEqual(evaluate_detection(gt, pred)["AP50"], 1)
+        pred["a"][0]["source_order"] = 0
+        with self.assertRaisesRegex(ValueError, "source_order"):
+            evaluate_detection(gt, pred)
+
     def test_duplicate_detection_does_not_match_twice(self):
         gt = {"a": [target(), target((.6, .6, .9, .9))]}
         pred = {"a": [prediction(score=.9), prediction(score=.8),
@@ -206,11 +253,11 @@ class DetectionMetricTests(unittest.TestCase):
         self.assertAlmostEqual(r["AP50"], (51 + 50 * 2 / 3) / 101)
         self.assertEqual(r["per_class"]["0"]["counts_by_iou"]["0.50"]["fp"], 1)
 
-    def test_equal_iou_gt_tie_uses_later_gt_like_coco_greedy_loop(self):
+    def test_equal_iou_gt_tie_uses_first_available_gt(self):
         # Equal-IoU first prediction; second prediction matches only GT0.
         gt = {"a": [target((0, 0, .6, 1)), target((.4, 0, 1, 1))]}
         pred = {"a": [prediction((0, 0, 1, 1), score=.9), prediction((0, 0, .6, 1), score=.8)]}
-        self.assertEqual(evaluate_detection(gt, pred)["AP50"], 1)
+        self.assertAlmostEqual(evaluate_detection(gt, pred)["AP50"], 51 / 101)
 
     def test_class_matching_not_shared_across_labels(self):
         r = evaluate_detection({"a": [target(cls=0)]}, {"a": [prediction(cls=1)]})
@@ -235,7 +282,7 @@ class DetectionMetricTests(unittest.TestCase):
         empty = evaluate_detection({}, {})
         self.assertIsNone(empty["AP50"])
 
-    def test_per_class_max_detections_and_strict_ids(self):
+    def test_per_image_max_detections_and_strict_ids(self):
         gt = {"a": [target()]}
         pred = {"a": [prediction((.6, .6, .9, .9), score=.9), prediction(score=.8)]}
         self.assertEqual(evaluate_detection(gt, pred, max_detections=1)["AP50"], 0)

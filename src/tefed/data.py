@@ -104,6 +104,24 @@ class Manifest:
         return tuple(r for r in self.records if r.split == name and (client is None or r.client_id == client))
 
     @property
+    def explicit_views(self):
+        return {canonical_view(name): ids for name, ids in self.metadata.get("views", {}).items()}
+
+    def by_view(self, view: str, client_id: str | int | None = None) -> tuple[SampleRecord, ...]:
+        name = canonical_view(view)
+        records = self.by_split("hard" if name == "hard" else "test")
+        explicit = self.explicit_views.get(name)
+        if explicit is not None:
+            ids = set(map(str, explicit))
+            records = tuple(r for r in records if r.id in ids)
+            if len(records) != len(ids):
+                raise ValueError(f"Evaluation view {name} contains unresolved identities")
+        if client_id is not None:
+            client = _identifier(client_id, "client_id")
+            records = tuple(r for r in records if r.client_id == client)
+        return records
+
+    @property
     def by_id(self) -> dict[str, SampleRecord]:
         return {r.id: r for r in self.records}
 
@@ -229,6 +247,15 @@ def load_manifest(path: str | Path, *, strict_files: bool = False) -> Manifest:
                              strict_files=strict_files, base_dir=path.parent, metadata=metadata)
 
 
+def canonical_view(name: str) -> str:
+    key = str(name).lower().replace("_", "-")
+    if key == "test":
+        return "participating"
+    if key not in {"participating", "unseen", "new-client", "hard"}:
+        raise ValueError(f"Unknown evaluation view {name!r}")
+    return key
+
+
 def validate_view_identities(manifest: Manifest, views: Mapping[str, Sequence[str | int]], *,
                              require_equal_standard_views: bool = False) -> None:
     """Validate that evaluation views contain only test IDs.
@@ -239,12 +266,8 @@ def validate_view_identities(manifest: Manifest, views: Mapping[str, Sequence[st
         raise ValueError("views must map view names to lists of IDs")
     normalized: dict[str, set[str]] = {}
     known = manifest.by_id
-    aliases = {"participating": "participating", "unseen": "unseen", "new-client": "new-client",
-               "new_client": "new-client", "hard": "hard", "test": "participating"}
     for name, values in views.items():
-        key = aliases.get(str(name).lower())
-        if key is None:
-            raise ValueError(f"Unknown evaluation view {name!r}")
+        key = canonical_view(name)
         if key in normalized:
             raise ValueError(f"Duplicate evaluation view alias {name!r}")
         if not isinstance(values, (list, tuple)) or not values:
@@ -261,6 +284,26 @@ def validate_view_identities(manifest: Manifest, views: Mapping[str, Sequence[st
         standard = [normalized[k] for k in ("participating", "unseen", "new-client") if k in normalized]
         if any(s != standard[0] for s in standard[1:]):
             raise ValueError("Standard evaluation views must reuse identical test identities")
+
+
+def validate_panel_views(manifest, expected_objects):
+    """Validate a primary benchmark manifest carrying the saved panel annotations."""
+    if type(expected_objects) is not int or expected_objects < 1:
+        raise ValueError("panel_objects must be a positive integer")
+    keys = ("participating", "unseen", "new-client", "hard")
+    views = manifest.explicit_views
+    if any(key not in views for key in keys):
+        raise ValueError("Primary benchmark requires four explicit saved panel views")
+    ids = {key: set(map(str, views[key])) for key in keys}
+    if ids["participating"] != ids["unseen"]:
+        raise ValueError("Participating and Unseen panels must share observation IDs")
+    if ids["new-client"] & ids["participating"]:
+        raise ValueError("New-client panel must use separate held-out observations")
+    by_id = manifest.by_id
+    for view, members in ids.items():
+        count = sum(len(by_id[uid].labels) for uid in members)
+        if count != expected_objects:
+            raise ValueError(f"{view} panel contains {count} objects, expected {expected_objects}")
 
 
 @dataclass(frozen=True)
@@ -396,6 +439,19 @@ def oriented_to_horizontal(box: Sequence[float] | Sequence[Sequence[float]], *,
     return out.tolist()
 
 
+def transform_unseen_boxes(labels, width, height, dx, dy, flip):
+    targets = []
+    for target in labels:
+        x1, y1, x2, y2 = target["box"]
+        if flip:
+            x1, x2 = 1 - x2, 1 - x1
+        box = np.clip([x1 + dx / width, y1 + dy / height,
+                       x2 + dx / width, y2 + dy / height], 0, 1).tolist()
+        if box[0] < box[2] and box[1] < box[3]:
+            targets.append({"box": box, "class_id": target["class_id"]})
+    return targets
+
+
 def apply_unseen(sample: Mapping[str, Any], *, identity: str | int,
                  perturbation: Mapping[str, float | bool], seed: int = 0) -> dict[str, Any]:
     """Apply aligned image-space perturbations; translation uses image fractions."""
@@ -432,6 +488,8 @@ def apply_unseen(sample: Mapping[str, Any], *, identity: str | int,
             if name == "depth":
                 out["depth_validity"] = None
             continue
+        if name == "nir" and not any(key.startswith("nir_") for key in values):
+            continue
         arr = np.asarray(arr, dtype=np.float32).copy()
         if name == "depth":
             from .depth import clean_depth
@@ -462,15 +520,6 @@ def apply_unseen(sample: Mapping[str, Any], *, identity: str | int,
             if sx1 > sx0 and sy1 > sy0:
                 shifted[sy0 + dy:sy1 + dy, sx0 + dx:sx1 + dx] = arr[sy0:sy1, sx0:sx1]
             out[name] = shifted
-        targets = []
-        for target in out["targets"]:
-            x1, y1, x2, y2 = target["box"]
-            if flip:
-                x1, x2 = 1 - x2, 1 - x1
-            box = np.clip([x1 + dx / width, y1 + dy / height,
-                           x2 + dx / width, y2 + dy / height], 0, 1).tolist()
-            if box[0] < box[2] and box[1] < box[3]:
-                targets.append({"box": box, "class_id": target["class_id"]})
-        out["targets"] = targets
+        out["targets"] = transform_unseen_boxes(out["targets"], width, height, dx, dy, flip)
     out["meta"]["unseen"] = {"identity": str(identity), "seed": int(seed), "perturbation": values}
     return out

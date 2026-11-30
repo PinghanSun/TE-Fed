@@ -103,11 +103,10 @@ def _render_backend(config):
 
 def _generic_descriptor(descriptor,calibration):
     d=deepcopy(descriptor)
-    family_indices=[3,2,6,1,7]
-    active=[(d["attrs"][q],i) for i,q in enumerate(family_indices) if d["rule_flags"][i] and d["availability"][q]]
+    active = core.active_condition_families(d)
     if not active:
         raise ValueError("Generic HC has no active family for its calibrated coarse prior")
-    family=min(active,key=lambda x:(-x[0],x[1]))[1]
+    family = active[0][1]
     value=calibration.get("generic_priors",{}).get(FAMILIES[family])
     if value is None:
         raise ValueError(f"missing held-out generic prior for {FAMILIES[family]}")
@@ -310,7 +309,8 @@ def construct_cases(descriptors,model,router,source_states,participating_clients
         for head in range(6):
             matched=core.associate_hypothesis(core._outputs_get(actual['outputs'],head),target_box)
             frozen_outputs[str(head)]=[deepcopy(matched)] if matched is not None else []
-        frozen_inputs={'descriptor':deepcopy(rendering_d),'target_box':list(target_box),
+        n_classes=int(config.get("model",{}).get("classes",2))
+        frozen_inputs={'n_classes':n_classes,'descriptor':deepcopy(rendering_d),'target_box':list(target_box),
             'original_source_descriptor':deepcopy(original),'target_class':int(sample['targets'][target_index]['class_id']),
             'renderer_target':deepcopy(sample['targets'][target_index]),
             'attrs_measured':None,'geometry':None,'expert_outputs':frozen_outputs,
@@ -330,24 +330,28 @@ def construct_cases(descriptors,model,router,source_states,participating_clients
         verification_reference=deepcopy(cyclic_reference) if route_mode=='cyclic' else {
             'route':list(verification_d['route']),'weights':list(verification_d['weights'])}
         expert_outputs=actual["outputs"]
-        rta=renderer_target_observation(expert_outputs,verification_d['route'],verification_d['weights'],
-            sample['targets'][target_index],scope='round-start verification bank')
-        associated={str(m):core.associate_hypothesis(core._outputs_get(expert_outputs,m),target_box) for m in verification_d["route"]}
-        posterior=core.verification_posterior({m:d["posterior"] if d else None for m,d in associated.items()},
-            verification_d["route"],verification_d["weights"],tau_cov=float(config.get("decision",{}).get("tau_cov",.8)))
+        associated,posterior=core._target_route_posterior(
+            expert_outputs,verification_d,target_box,config.get("decision"),n_classes)
+        rta=None
+        if posterior["reason"]!="invalid_posterior_dimension":
+            rta=renderer_target_observation(expert_outputs,verification_d['route'],verification_d['weights'],
+                sample['targets'][target_index],scope='round-start verification bank')
         if not posterior["passed"]:
-            audit.append({**identity,"reason":"coverage","first_failed_gate":"coverage",
+            reason=posterior["reason"]
+            audit.append({**identity,"first_failed_gate":reason,
                           "verification_route":route_mode,
                           "verification_reference":verification_reference,
                           "frozen_verification_inputs":frozen_inputs,
                           "entered_verification":True,"retained":False,"rta_observation":rta,
-                          "fidelity_audit":core.fidelity_audit(verification_d,first_failed_gate="coverage"),**posterior})
+                          "fidelity_audit":core.fidelity_audit(verification_d,first_failed_gate=reason),**posterior})
             continue
         # Use rendered geometry and the frozen target-associated route posterior.
         measurement_anchor={"box":target_box,"posterior":posterior["posterior"],"index":target_index}
         evidence={**sample,"foreground_detections":core._outputs_get(expert_outputs,0)}
         if actual.get("proposal_count") is not None:
-            evidence.update(proposal_count=int(actual["proposal_count"]),proposal_count_includes_target=True)
+            anchor = associated.get("0")
+            evidence.update(proposal_count=int(actual["proposal_count"]),
+                            proposal_count_includes_target=anchor is not None and anchor.get("score", 1.) >= .05)
         cues=extract_cues(evidence,measurement_anchor,assessment.get("modalities",{}),[assessment.get("references",[])],measured_calibration)
         renderer_attrs=list(response["attrs_measured"])
         measured=list(cues["attrs"])
@@ -356,7 +360,7 @@ def construct_cases(descriptors,model,router,source_states,participating_clients
             measured[q]=renderer_attrs[q]
         variant={"id":case_id,"target_box":target_box,"attrs_measured":measured,"geometry":cues["G"]}
         frozen_inputs.update(attrs_measured=deepcopy(measured),geometry=cues['G'])
-        verification=core.verify_case(variant,verification_d,expert_outputs,config.get("decision"),source_states)
+        verification=core.verify_case(variant,verification_d,expert_outputs,config.get("decision"),source_states,n_classes=n_classes)
         entry={**identity,"verification_route":route_mode,
                "entered_verification":True,"rta_observation":rta,
                "verification_reference":verification_reference,"frozen_verification_inputs":frozen_inputs,

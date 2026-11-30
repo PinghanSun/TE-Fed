@@ -12,6 +12,20 @@ from tefed.calibration import (FAMILIES, build_calibration, condition_probe,
 from tefed.data import Manifest, load_sample, validate_manifest
 
 
+class GenericPriorTests(unittest.TestCase):
+    def test_dominant_branches_and_unavailable_coordinates(self):
+        from tefed.calibration import fit_generic_priors
+        def candidate(illum, occ, size, available):
+            return {"attrs": [size, 0, occ, illum, 0, 0, 0, 0], "rule_flags": [1, 1, 0, 0, 0],
+                    "availability": [available, 1, 1, 1, 1, 1, 1, 1]}
+        priors = fit_generic_priors([candidate(.9, .3, .25, 1), candidate(.7, .7, .95, 0),
+                                    candidate(.2, .8, .4, 1)])
+        self.assertEqual(set(priors), {"illum", "occ"})
+        self.assertEqual(priors["illum"]["sample_count"], 2)
+        self.assertEqual(priors["illum"]["attrs"][0], .25)
+        self.assertEqual(priors["occ"]["attrs"][2], .8)
+
+
 class CalibrationFixture(unittest.TestCase):
     def setUp(self):
         from PIL import Image

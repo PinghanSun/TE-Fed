@@ -3,7 +3,7 @@ task = "tomato"
 [experiment]
 method = "tefed"
 # Five run IDs; pair methods using an explicit block manifest.
-seeds = [0, 1, 2, 3, 4]
+seeds = [2026102801, 2026102802, 2026102803, 2026102804, 2026102805]
 rounds = 300
 schedule_rounds = 300
 # Completed-round counts. For a separate long run: rounds=1000 and [300,500,1000].
@@ -89,7 +89,9 @@ depth_unit_conversion = 1000.0
 [evaluation]
 monitor_every = 1
 views = ["participating", "unseen", "new-client", "hard"]
+# Candidate threshold for training and calibration. Benchmark inference uses the S5.4 floor of 0.001.
 prediction_confidence = 0.01
+panel_objects = 512
 max_detections = 100
 unseen_brightness = 0.65
 

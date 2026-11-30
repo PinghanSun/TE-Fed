@@ -30,6 +30,19 @@ def write_toml(path, value):
 
 
 class TransportTests(unittest.TestCase):
+    def test_execution_identity_is_stable_across_checkout_line_endings(self):
+        from tefed.transport import execution_identity
+
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "transport.py"
+            with patch("tefed.transport.__file__", str(source)):
+                source.write_bytes(b"value = 1\n")
+                original = execution_identity()["source_sha256"]
+                source.write_bytes(b"value = 1\r\n")
+                self.assertEqual(original, execution_identity()["source_sha256"])
+                source.write_bytes(b"value = 2\r\n")
+                self.assertNotEqual(original, execution_identity()["source_sha256"])
+
     def test_numeric_roundtrip_preserves_scalar_dtype_and_tuples(self):
         value = {'float': np.arange(6, dtype=np.float32).reshape(2, 3),
                  'counter': np.array(3, dtype=np.int64), 'rng': (1, np.array([2], dtype=np.uint32), None)}

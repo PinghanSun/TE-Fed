@@ -249,11 +249,7 @@ def evaluate_client(model, router, manifest, state, calibration, config, *, clie
         for view in config.get('evaluation', {}).get('views', ['participating', 'unseen', 'new-client', 'hard']):
             if view not in {'participating', 'unseen', 'new-client', 'hard'}:
                 raise ValueError(f'Unknown evaluation view: {view}')
-            records = manifest.by_split('hard' if view == 'hard' else 'test', client_id)
-            normalized = {str(key).lower().replace('_', '-'): value for key, value in manifest.metadata.get('views', {}).items()}
-            if view in normalized:
-                allowed = set(map(str, normalized[view]))
-                records = tuple(record for record in manifest.records if str(record.client_id) == str(client_id) and record.id in allowed)
+            records = manifest.by_view(view, client_id)
             load_module_state(model, before)
             if method == 'local':
                 key = 'new_client_model' if view == 'new-client' else 'local_model'
@@ -285,7 +281,7 @@ def evaluate_client(model, router, manifest, state, calibration, config, *, clie
                         perturbation=config.get('evaluation', {}).get('unseen', {'rgb_brightness': config.get('evaluation', {}).get('unseen_brightness', .65)}),
                         seed=int(config['experiment'].get('seed', 0)))
                 frozen = prior if view == 'new-client' else state
-                assessed = assess_frame(model, router, sample, frozen, calibration, config, experts=experts)
+                assessed = assess_frame(model, router, sample, frozen, calibration, config, experts=experts, for_evaluation=True)
                 targets[record.id] = sample['targets']
                 predictions[record.id] = [{'box': candidate['box'], 'class_id': candidate['class_id'], 'score': float(candidate['score'])}
                                           for candidate in assessed['candidates']]

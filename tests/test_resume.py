@@ -79,6 +79,9 @@ class ResumeTests(unittest.TestCase):
         recovered=load_snapshot(output/'resume.pt')
         for name in ('model','router','states','source_states','pool','previous_state','client_runtime','local_models','bn_cache','rng'):
             self.assert_tree_equal(full[name],recovered[name])
+        decision_log=Path(continuous['output_dir'])/'reuse_decisions.jsonl'
+        if decision_log.is_file():
+            self.assertEqual(decision_log.read_bytes(),(output/decision_log.name).read_bytes())
         self.assertEqual(continuous['metrics'],resumed['metrics'])
         self.assertEqual(stable_ledger(continuous['rounds']),stable_ledger(resumed['rounds']))
         rows=[json.loads(line) for line in (output/'rounds.jsonl').read_text().splitlines()]

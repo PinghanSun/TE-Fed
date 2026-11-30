@@ -54,19 +54,18 @@ def compare_frozen_verification(records,source_states,decision=None,*,run_seed,a
                         raise ValueError("cyclic reference identities or ordering SHA-256 are invalid")
                 routed={**deepcopy(d),"route":reference["route"],"weights":reference["weights"]}
                 controlled=deepcopy(variant)
-                associated={str(head):core.associate_hypothesis(core._outputs_get(outputs,head),target["box"])
-                            for head in reference["route"]}
-                posterior=core.verification_posterior({head:value["posterior"] if value else None
-                    for head,value in associated.items()},reference["route"],reference["weights"],
-                    tau_cov=core._cfg(decision,"tau_cov"))
+                n_classes=frozen.get("n_classes")
+                _,posterior=core._target_route_posterior(outputs,routed,target["box"],decision,n_classes)
                 if posterior["passed"] and isinstance(controlled["attrs_measured"],list) and len(controlled["attrs_measured"])==8:
                     ordered=sorted(posterior["posterior"])
                     controlled["attrs_measured"][1]=max(0.,min(1.,1-(ordered[-1]-ordered[-2])))
-                result=core.verify_case(controlled,routed,outputs,decision,source_states)
+                result=core.verify_case(controlled,routed,outputs,decision,source_states,n_classes=n_classes)
                 if result["reason"] in {"undefined_geometry","missing_attribute_measurements","undefined_active_measurement"}:
                     incomplete.append({"case_id":case_id,"mode":mode,"reason":result["reason"]})
-                observation=renderer_target_observation(outputs,reference["route"],reference["weights"],target,
-                    scope="fixed rendered variant and frozen expert predictions")
+                observation=None
+                if posterior["reason"]!="invalid_posterior_dimension":
+                    observation=renderer_target_observation(outputs,reference["route"],reference["weights"],target,
+                        scope="fixed rendered variant and frozen expert predictions")
             events[mode].append({"case_id":case_id,"reference":reference,"verification":result,
                                  "renderer_target_observation":observation})
     if not seen:

@@ -553,7 +553,8 @@ def optimizer_learning_rate(config: Mapping[str, Any], round_index: int) -> floa
     final = _nonnegative(optimizer.get('final_learning_rate', .001), 'optimizer.final_learning_rate')
     if round_index < warmup:
         return initial * (round_index + 1) / warmup
-    progress = min(1., (round_index - warmup) / max(1, horizon - warmup - 1))
+    last_warmup = max(0, warmup - 1)
+    progress = min(1., (round_index - last_warmup) / max(1, horizon - 1 - last_warmup))
     return final + (initial - final) * (1 + cos(pi * progress)) / 2
 
 

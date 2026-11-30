@@ -63,6 +63,36 @@ class EvaluationManifestTests(unittest.TestCase):
                 return result
         return Executor()
 
+    def test_native_replay_with_aliased_and_implicit_views_and_saved_cap(self):
+        from tefed.metrics import evaluate_jsonl
+
+        standard = self.manifest.by_split("test")
+        self.manifest = replace(self.manifest, metadata={**self.manifest.metadata,
+                                "views": {"TEST": [standard[0].id]}})
+        self.config["evaluation"]["max_detections"] = 2
+        metrics, local = self.local_evaluation()
+        remote, _ = engine.evaluate_remote_models(self.model, self.router, self.manifest, self.states,
+            self.calibration, self.config, self.root / "remote", self.remote_executor())
+        self.assertEqual(metrics, remote)
+        self.assertEqual(metrics["participating"]["num_images"], 1)
+        self.assertEqual(metrics["unseen"]["num_images"], len(standard))
+        self.assertEqual(local["ap_protocol"], {"min_confidence": .001, "max_detections_per_image": 2})
+        for view in metrics:
+            for directory in (self.root / "local", self.root / "remote" / "predictions"):
+                replay = evaluate_jsonl(self.manifest, directory / f"{view}.jsonl", view=view)
+                self.assertEqual(metrics[view], replay)
+
+        local["ap_protocol"]["max_detections_per_image"] = None
+        (self.root / "local/evaluation_manifest.json").write_text(json.dumps(local), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "per-image detection limit"):
+            evaluate_jsonl(self.manifest, self.root / "local/participating.jsonl", view="participating")
+        # Exports predating saved AP settings still accept the original cap explicitly.
+        del local["ap_protocol"]
+        (self.root / "local/evaluation_manifest.json").write_text(json.dumps(local), encoding="utf-8")
+        path = self.root / "local/participating.jsonl"
+        self.assertEqual(evaluate_jsonl(self.manifest, path, view="test", max_detections=2), metrics["participating"])
+        self.assertEqual(evaluate_jsonl(self.manifest, path, view="participating")["max_detections_per_image"], 100)
+
     def test_native_local_and_remote_manifests_match_without_coordinator_images(self):
         metrics,local=self.local_evaluation()
         coordinator=replace(self.manifest,records=tuple(replace(record,rgb=self.root/'absent'/f'{record.id}.png',depth=None,nir=None)

@@ -7,7 +7,7 @@ authors:
     given-names: Pinghan
   - family-names: Jin
     given-names: Wenquan
-version: 2.6.5.dev0
+version: 2.6.5.dev5
 repository-code: "https://github.com/PinghanSun/TE-Fed"
 license: AGPL-3.0-only
 keywords:

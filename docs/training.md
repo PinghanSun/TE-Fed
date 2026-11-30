@@ -42,7 +42,7 @@ Copy [tomato.toml](../configs/tomato.toml) or [dronevehicle.toml](../configs/dro
 - `renderer.scene_class_map`: scene-root names mapped to training class IDs when using custom scenes; DroneVehicle requires all five class IDs. Match object names in the scene to this mapping.
 - For Tomato depth, keep `model.depth_scale=65535.0`, `renderer.scene_meters_per_unit=1.0` and `renderer.depth_unit_conversion=1000.0`.
 
-The default configurations use 300 rounds, five seed IDs, two local epochs, batch size four and CUDA AMP. A `train --seed` command runs one seed; repeat it with separate output directories for the other IDs. Select methods with `--method`; list them with `uv run --no-sync python -m tefed methods`.
+The default configurations use 300 rounds, the five paired block seeds 2026102801 through 2026102805, two local epochs, batch size four and CUDA AMP. A `train --seed` command runs one seed; repeat it with separate output directories for the other IDs. Select methods with `--method`; list them with `uv run --no-sync python -m tefed methods`.
 
 Set a private source-ID key of at least 32 UTF-8 bytes and retain it for recovery. Bash:
 
@@ -63,16 +63,16 @@ Start with an empty `model.initial_checkpoint`:
 ```bash
 uv run --no-sync python -m tefed validate data/tomato/manifest.json --check-files
 uv run --no-sync python -m tefed check --config local.toml --stage pretrain
-uv run --no-sync python -m tefed pretrain --config local.toml --seed 0 --rounds 5 --output runs/init
+uv run --no-sync python -m tefed pretrain --config local.toml --seed 2026102801 --rounds 5 --output runs/init
 ```
 
-Set `model.initial_checkpoint` to `runs/init/final.pt` and `experiment.calibration` to `data/tomato/calibration.json`. Calibration defaults to 15 validation IDs; use `--strict-count N` to match your declared calibration pool.
+Set `model.initial_checkpoint` to `runs/init/final.pt` and `experiment.calibration` to `data/tomato/calibration.json`. Recalibrate Generic HC with this implementation to fit observable attributes separately for each dominant condition family. Calibration defaults to 15 validation IDs; use `--strict-count N` to match your declared calibration pool.
 
 ```bash
-uv run --no-sync python -m tefed calibrate --config local.toml --checkpoint runs/init/final.pt --seed 0 --output data/tomato/calibration.json
+uv run --no-sync python -m tefed calibrate --config local.toml --checkpoint runs/init/final.pt --seed 2026102801 --output data/tomato/calibration.json
 uv run --no-sync python -m tefed check --config local.toml
-uv run --no-sync python -m tefed train --config local.toml --method tefed --seed 0 --output runs/tefed_0
-uv run --no-sync python -m tefed evaluate --config local.toml --checkpoint runs/tefed_0/final.pt --output runs/tefed_0_eval
+uv run --no-sync python -m tefed train --config local.toml --method tefed --seed 2026102801 --output runs/tefed_block1
+uv run --no-sync python -m tefed evaluate --config local.toml --checkpoint runs/tefed_block1/final.pt --output runs/tefed_block1_eval
 ```
 
 For DroneVehicle, use its manifest and calibration paths. Blender and scene assets must be available when checking or running correction methods.
@@ -80,7 +80,7 @@ For DroneVehicle, use its manifest and calibration paths. Blender and scene asse
 Recover an interrupted run with the same configuration, inputs, seed, key and output directory:
 
 ```bash
-uv run --no-sync python -m tefed train --config local.toml --method tefed --seed 0 --output runs/tefed_0 --resume runs/tefed_0/resume.pt
+uv run --no-sync python -m tefed train --config local.toml --method tefed --seed 2026102801 --output runs/tefed_block1 --resume runs/tefed_block1/resume.pt
 ```
 
 ## Outputs
@@ -89,5 +89,6 @@ uv run --no-sync python -m tefed train --config local.toml --method tefed --seed
 | --- | --- |
 | `configuration.json`, `calibration.json`, `environment.json` | Settings and input/runtime identities |
 | `rounds.jsonl`, `selected_events.jsonl`, `verification_round_*.json` | Training, correction and selection records |
+| `reuse_decisions.jsonl` | Receiving state, eligible ranking and decision for each pool case during state-matched selection |
 | `final.pt`, `final.pool.json`, `resume.pt`, `checkpoints/round_*.pt` | Models, correction pool and recovery state |
 | `metrics.json`, `predictions/`, `monitoring/` | Evaluation scores and per-image predictions |

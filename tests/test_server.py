@@ -107,6 +107,20 @@ class ServerConstructionTests(unittest.TestCase):
         self.assertEqual(d,before)
         self.assertEqual(len(renderer.requests),1)
 
+    def test_invalid_class_dimension_rejects_variant_before_target_fusion(self):
+        descriptor=source_descriptor()
+        service=services(FakeRenderer())
+        outputs={m:[prediction()] for m in range(6)}
+        outputs[1]=[prediction((.8,.1,.1))]
+        service["predict_outputs"]=lambda *args: {"outputs":outputs,"proposal_count":1}
+        with TemporaryDirectory() as folder:
+            result=construct_cases([descriptor],FakeBank(),FakeRouter(),
+                {descriptor["source_state_key"]:STATE},["client1"],calibration(),config_for(service),0,8,folder)
+        entry=next(row for row in result["audit"] if row.get("entered_verification"))
+        self.assertEqual(result["cases"],[])
+        self.assertEqual(entry["first_failed_gate"],"invalid_posterior_dimension")
+        self.assertIsNone(entry["rta_observation"])
+
     def test_bad_posterior_fails_margin_not_keep_all(self):
         d=source_descriptor();renderer=FakeRenderer()
         cfg=config_for(services(renderer,posterior=(.1,.9)))

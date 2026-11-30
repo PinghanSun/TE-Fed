@@ -26,7 +26,7 @@ class PaperSettingsTests(unittest.TestCase):
             validate_baseline_config(config)
             exp, model, opt = config['experiment'], config['model'], config['optimizer']
             self.assertEqual((exp['rounds'], exp['schedule_rounds'], exp['local_epochs'], exp['batch_size']), (300, 300, 2, 4))
-            self.assertEqual(exp['seeds'], [0, 1, 2, 3, 4])
+            self.assertEqual(exp['seeds'], list(range(2026102801, 2026102806)))
             self.assertEqual((model['architecture'], model['image_size'], model['specialists']), ('yolo26s.yaml', 640, 5))
             self.assertEqual((opt['learning_rate'], opt['final_learning_rate'], opt['momentum'], opt['weight_decay']), (.01, .001, .937, .0005))
             self.assertEqual((config['decision']['render_budget'], config['decision']['reuse_cap']), (1152, 6))
@@ -48,6 +48,18 @@ class PaperSettingsTests(unittest.TestCase):
         for r in (300, 499, 999):
             self.assertEqual(optimizer_learning_rate(long, r), .001)
             self.assertAlmostEqual(policy_dict('fsslod', r, 0, long)['teacher_decay'], .999)
+
+    def test_cosine_decay_begins_immediately_after_three_warmup_updates(self):
+        from math import cos, pi
+        config = self.configs()[0]
+        for t in range(1000):
+            if t < 3:
+                expected = .01 * (t + 1) / 3
+            elif t < 300:
+                expected = .001 + .0045 * (1 + cos(pi * (t - 2) / 297))
+            else:
+                expected = .001
+            self.assertAlmostEqual(optimizer_learning_rate(config, t), expected, places=15)
 
     def test_bad_schedule_and_teacher_reset_types_are_rejected(self):
         for value in (0, -1, True, '300'):

@@ -100,11 +100,13 @@ class InputPolicyTests(unittest.TestCase):
                 super().__init__()
                 self.weight=torch.nn.Parameter(torch.zeros(()))
                 self.inputs=[]
+                self.thresholds=[]
                 self.last_proposal_counts={0:[0]}
             def features(self,value):
                 self.inputs.append(value.detach().clone())
                 return []
             def predict_heads(self,value,*args,cached_features=None,**kwargs):
+                self.thresholds.append(kwargs["confidence"])
                 if cached_features is None:
                     self.features(value)
                 return {0:[[]]}
@@ -114,6 +116,10 @@ class InputPolicyTests(unittest.TestCase):
         raw={'id':'raw','rgb':np.full((32,32,3),128,dtype=np.uint8),
              'depth':np.ones((32,32)),'nir':np.full((32,32),255,dtype=np.uint8),'targets':[]}
         engine.assess_frame(model,None,raw,{'q':.5,'p':.5,'h':[.2]*5},calibration(),config)
+        self.assertEqual(set(model.thresholds), {config.get("evaluation", {}).get("prediction_confidence", .01)})
+        model.thresholds.clear()
+        engine.assess_frame(model,None,raw,{'q':.5,'p':.5,'h':[.2]*5},calibration(),config,for_evaluation=True)
+        self.assertEqual(set(model.thresholds), {.001})
         self.assertTrue(model.inputs)
         self.assertTrue(all(float(value[:,3:].abs().sum())==0 for value in model.inputs))
 

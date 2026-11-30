@@ -18,6 +18,7 @@ import torch
 
 from . import IMPLEMENTATION_STATUS
 from . import core
+from .metrics import AP_MIN_SCORE
 from .state import initialize_state, update_state, state_specialist_probabilities
 from .data import load_manifest, load_sample, apply_unseen
 from .model import RoutedYOLO, Router, sample_tensor, default_prototypes
@@ -109,7 +110,11 @@ def validate_run_config(config):
         raise ValueError('optimizer.amp_init_scale must be finite and positive')
 
 
-def validate_manifest_config(config,manifest):
+def validate_manifest_config(config,manifest,*,client_partition=False):
+    panel_objects = config.get("evaluation", {}).get("panel_objects")
+    if panel_objects is not None and not client_partition:
+        from .data import validate_panel_views
+        validate_panel_views(manifest, panel_objects)
     if config.get('experiment',{}).get('test_mode',False) and manifest.metadata.get('data_origin')!='software_fixture':
         raise ValueError('experiment.test_mode requires manifest.data_origin=software_fixture')
     classes=config.get('model',{}).get('classes',2)
@@ -244,7 +249,7 @@ def _modal_inputs(x, sample):
 
 
 @torch.no_grad()
-def assess_frame(model, router, sample, state, calibration, config, *, round_id=0, experts=True, policy=None):
+def assess_frame(model, router, sample, state, calibration, config, *, round_id=0, experts=True, policy=None, for_evaluation=False):
     from .cues import extract_cues, routing_vector
     from .baselines import policy_dict
     if policy is None:
@@ -255,7 +260,7 @@ def assess_frame(model, router, sample, state, calibration, config, *, round_id=
     rgb_only = config['model'].get('detector_rgb_only',False)
     x = sample_tensor(sample, device, rgb_only=rgb_only)
     tc = float(calibration.get('T_C', 1))
-    confidence = float(config.get('evaluation',{}).get('prediction_confidence',.01))
+    confidence = AP_MIN_SCORE if for_evaluation else float(config.get('evaluation',{}).get('prediction_confidence',.01))
     maximum = int(config.get('evaluation',{}).get('max_detections',100))
     was_training = model.training
     model.eval()
@@ -278,11 +283,12 @@ def assess_frame(model, router, sample, state, calibration, config, *, round_id=
         strong = _strong_view(sample,seed)
         refs = model.predict_heads(sample_tensor(strong,device,rgb_only=rgb_only), (0,), confidence=confidence,
                                    max_detections=maximum,temperature=tc)[0][0]
-        evidence_sample = {**sample,'proposal_count':proposal_count,'proposal_count_includes_target':True}
+        evidence_sample = {**sample, 'proposal_count': proposal_count}
         if config['model'].get('disable_auxiliary',False):
             evidence_sample['enabled_modalities']=['RGB']
         candidates, vectors, cache = [], [], {}
         for i, anchor in enumerate(anchors):
+            evidence_sample['proposal_count_includes_target'] = anchor['score'] >= .05
             pre = extract_cues(evidence_sample, anchor, modalities, [refs], calibration)
             vector = routing_vector(pre,state)
             if experts:
@@ -729,14 +735,9 @@ def evaluate_model(model,router,manifest,states,calibration,config,output_dir,*,
         for view in views:
             if view not in {'participating','unseen','new-client','hard'}:
                 raise ValueError(f'Unknown evaluation view: {view}')
-            records=manifest.by_split('hard' if view=='hard' else 'test')
-            specified=manifest.metadata.get('views',{})
-            normalized={str(k).lower().replace('_','-'):v for k,v in specified.items()}
-            if view in normalized:
-                allowed=set(map(str,normalized[view]))
-                records=tuple(r for r in manifest.records if r.id in allowed)
-                if len(records)!=len(allowed):
-                    raise ValueError(f'Evaluation view {view} contains unresolved identities')
+            records=manifest.by_view(view)
+            if not records:
+                raise ValueError(f'Evaluation view {view} is empty')
             if method=='fedbn' and view!='new-client':
                 from .baselines import batchnorm_state_keys
                 expected_bn=batchnorm_state_keys(model)
@@ -772,7 +773,7 @@ def evaluate_model(model,router,manifest,states,calibration,config,output_dir,*,
                                         perturbation=config.get('evaluation',{}).get('unseen',{'rgb_brightness':config.get('evaluation',{}).get('unseen_brightness',.65)}),
                                         seed=int(config['experiment'].get('seed',0)))
                 state=prior if view=='new-client' else states.get(str(record.client_id),prior)
-                assessed=assess_frame(model,router,sample,state,calibration,config,experts=experts)
+                assessed=assess_frame(model,router,sample,state,calibration,config,experts=experts,for_evaluation=True)
                 detections=[{'box':c['box'],'class_id':c['class_id'],'score':float(c['score'])} for c in assessed['candidates']]
                 targets[record.id]=sample['targets']; predictions[record.id]=detections
                 audit_views[view].append(evaluation_record(record,sample,config,view,
@@ -894,9 +895,10 @@ def evaluate_remote_models(model,router,manifest,states,calibration,config,outpu
                 raise ValueError('Worker evaluation audit client differs')
             grouped[view]['audit_records'].extend(data['audit_records'])
     metrics={}
-    specified={str(key).lower().replace('_','-'):values for key,values in manifest.metadata.get('views',{}).items()}
     for view,data in grouped.items():
-        expected=set(specified.get(view,[record.id for record in manifest.by_split('hard' if view=='hard' else 'test')]))
+        expected={record.id for record in manifest.by_view(view)}
+        if not expected:
+            raise ValueError(f'Evaluation view {view} is empty')
         if set(data['targets'])!=expected:
             raise ValueError(f'Worker evaluation does not cover the declared {view} identities')
         path=directory/'predictions'/f'{view}.jsonl'
@@ -919,6 +921,9 @@ def validate_calibration_binding(config,calibration):
     """Bind measured calibration to the common initial checkpoint."""
     if config.get('experiment',{}).get('test_mode',False) and calibration.get('data_origin')=='software_fixture':
         return
+    if (config.get("experiment", {}).get("method") == "generic_hc" and
+            calibration.get("generic_prior_protocol") == "Validation medians shared across coarse condition families"):
+        raise ValueError("Generic HC requires branch-specific validation priors; rerun calibrate")
     initial=config.get('model',{}).get('initial_checkpoint')
     if not initial:
         raise ValueError('Measured calibration requires model.initial_checkpoint')
@@ -1179,17 +1184,25 @@ def run_experiment(config,seed=0,output_dir=None,labels_only=False,resume=None):
         for client in clients:
             state=states_start[client]
             replay_control=None
+            matched_audit=None
             if replay is not None:
                 selection=replay.select(state,client,t,cfg.get('decision'))
                 selected=selection['selected'];replay_control=selection['control']
+                if replay.arm == 'matched':
+                    matched_audit=selection['audit']
             elif policy['use_corrections'] and not labels_only:
                 if cfg.get('decision',{}).get('selection_mode','matched')=='independent':
                     cap=int(cfg.get('decision',{}).get('reuse_cap',6))
                     selected=_independent_selection(pool,t,cap)
                 else:
-                    selected=core.select_reuse(pool,state,t,cfg.get('decision'))['selected']
+                    selection=core.select_reuse(pool,state,t,cfg.get('decision'))
+                    selected=selection['selected']
+                    matched_audit=selection['audit']
             else:
                 selected=[]
+            if matched_audit is not None:
+                append_jsonl(out/'reuse_decisions.jsonl', {
+                    'client_id':client,'round_index':t,'state':state,'audit':matched_audit})
             if any(h['round']>=t for h in selected):
                 raise AssertionError('Same-round correction reuse is forbidden')
             ledger['reuse_selected_ids'][client]=[h['id'] for h in selected]

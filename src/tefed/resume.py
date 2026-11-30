@@ -158,7 +158,7 @@ def run_binding(config,manifest,*,labels_only,secret,workers=None):
 
 
 def _append_paths(output):
-    return [output/name for name in ('rounds.jsonl','monitoring.jsonl','selected_events.jsonl')]+list(output.glob('client_*_candidate_audit.jsonl'))
+    return [output/name for name in ('rounds.jsonl','monitoring.jsonl','selected_events.jsonl','reuse_decisions.jsonl')]+list(output.glob('client_*_candidate_audit.jsonl'))
 
 
 def file_journal(output,previous=None,round_index=None,completed=False):

@@ -34,6 +34,7 @@ jobs:
       - run: uv sync --locked
       - run: uv run --locked python -m tefed --help
       - run: uv run --locked python -m tefed methods
+      - run: uv run --locked python scripts/verify_correction_protocol.py
       - run: uv run --locked python -m unittest tests.test_trimodal_preview tests.test_packaging tests.test_depth_protocol tests.test_primary_schedule tests.test_request_measurement tests.test_paper_settings -v
       - run: uv run --locked python -m tefed preview --example examples/tomato_trimodal --output runs/tomato_preview
       - run: uv build --wheel --out-dir dist
@@ -55,6 +56,7 @@ jobs:
       - run: uvx --from ruff==0.17.1 ruff check --select F821,F822,F823 src tests scripts
       - run: uv sync --locked --extra cpu
       - run: uv run --locked --extra cpu python -m tefed.main --help
+      - run: uv run --locked --extra cpu python examples/correction_cycle.py
       - run: uv run --locked --extra cpu python -m unittest discover -s tests -t . -v
   docker:
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.run_docker }}

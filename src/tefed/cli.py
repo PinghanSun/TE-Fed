@@ -1,7 +1,6 @@
 """Command-line entry points for preview, inference, training and evaluation."""
 from __future__ import annotations
 import argparse
-from copy import deepcopy
 import json
 from pathlib import Path
 import sys
@@ -46,7 +45,7 @@ def parser():
     for name in ['pretrain','train']:
         q=commands.add_parser(name)
         q.add_argument('--config',required=True)
-        q.add_argument('--seed',type=int,default=0)
+        q.add_argument('--seed',type=int,help='Defaults to the first configured seed')
         q.add_argument('--output',required=True)
         q.add_argument('--method')
         q.add_argument('--rounds',type=positive_integer)
@@ -55,7 +54,7 @@ def parser():
     cal.add_argument('--config',required=True)
     cal.add_argument('--checkpoint',required=True)
     cal.add_argument('--output',required=True)
-    cal.add_argument('--seed',type=int,default=0)
+    cal.add_argument('--seed',type=int,help='Defaults to the first configured seed')
     cal.add_argument('--strict-count',type=int,default=15)
     evaluate=commands.add_parser('evaluate')
     evaluate.add_argument('--checkpoint',required=True)
@@ -69,13 +68,12 @@ def parser():
 
 
 def _calibrate(args):
-    import numpy as np
     import torch
     from .engine import load_config,load_checkpoint,write_json,prepared_sample,assess_frame,apply_input_policy,_check_evaluation_classes
     from .model import sample_tensor
     from .losses import WeightedNativeLoss
     from .data import load_manifest
-    from .calibration import build_calibration
+    from .calibration import build_calibration, fit_generic_priors
     config=load_config(args.config)
     device=config['experiment'].get('device','cpu')
     model,router,payload=load_checkpoint(args.checkpoint,device=device)
@@ -96,26 +94,18 @@ def _calibrate(args):
         x=sample_tensor(sample,device,rgb_only=config['model'].get('detector_rgb_only',False))
         return model.predict_heads(x,(0,),confidence=config.get('evaluation',{}).get('prediction_confidence',.01),temperature=1.)[0][0]
     artifact=build_calibration(manifest,loss,predict,image_size=config['model'].get('image_size',640),
-                               seed=args.seed,task=config.get('task','tomato'),strict_count=args.strict_count,
+                               seed=args.seed if args.seed is not None else config['experiment'].get('seeds',[0])[0],task=config.get('task','tomato'),strict_count=args.strict_count,
                                progress=lambda *parts,**kwargs:print(*parts,flush=True))
     # Compute Generic HC priors from observed validation fields.
-    all_attrs=[]
+    candidates=[]
     prior={'q':.5,'p':.5,'h':[.2]*5}
-    general_config=deepcopy(config)
     for record in manifest.records:
         if record.id not in manifest.calibration_ids:
             continue
-        assessed=assess_frame(model,router,prepared_sample(record,config),prior,artifact,general_config,experts=False)
-        all_attrs.extend(c['attrs'] for c in assessed['candidates'])
-    if all_attrs:
-        attrs=[]; availability=[]
-        for i in range(8):
-            values=[a[i] for a in all_attrs if a[i] is not None]
-            attrs.append(float(np.median(values)) if values else 0.)
-            availability.append(int(bool(values)))
-        artifact['generic_priors']={name:{'attrs':attrs,'availability':availability}
-                                    for name in ['illum','occ','ctx','mat','sens']}
-        artifact['generic_prior_protocol']='Validation medians shared across coarse condition families'
+        assessed=assess_frame(model,router,prepared_sample(record,config),prior,artifact,config,experts=False)
+        candidates.extend(assessed['candidates'])
+    artifact['generic_priors'] = fit_generic_priors(candidates)
+    artifact['generic_prior_protocol'] = 'Validation medians by dominant available condition family'
     artifact['initial_checkpoint_sha256']=__import__('hashlib').sha256(Path(args.checkpoint).read_bytes()).hexdigest()
     write_json(args.output,artifact)
     print(f'Wrote frozen validation artifact: {args.output}')
@@ -179,8 +169,9 @@ def main(argv=None):
             config['experiment']['method']=args.method
         if args.rounds is not None:
             config['experiment']['rounds']=args.rounds
+        seed = args.seed if args.seed is not None else config['experiment'].get('seeds',[0])[0]
         resume_options={'resume':args.resume} if args.resume else {}
-        result=(pretrain if args.command=='pretrain' else run_experiment)(config,seed=args.seed,output_dir=args.output,**resume_options)
+        result=(pretrain if args.command=='pretrain' else run_experiment)(config,seed=seed,output_dir=args.output,**resume_options)
         print(json.dumps({'checkpoint':result['checkpoint'],'output_dir':result['output_dir']},indent=2))
         return 0
     if args.command=='evaluate':

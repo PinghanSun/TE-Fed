@@ -18,6 +18,26 @@ SEVERITIES = (.125, .375, .625, .875)
 RELATIVE_LOSS_EPSILON = 1e-6
 
 
+def fit_generic_priors(candidates):
+    """Fit each coarse branch on observable validation attributes assigned to that branch."""
+    from .core import active_condition_families
+
+    groups = {name: [] for name in FAMILIES}
+    for candidate in candidates:
+        active = active_condition_families(candidate)
+        if active:
+            groups[FAMILIES[active[0][1]]].append(candidate)
+
+    priors = {}
+    for name, samples in groups.items():
+        if not samples:
+            continue
+        values = [[sample["attrs"][i] for sample in samples if sample["availability"][i]] for i in range(8)]
+        priors[name] = {"attrs": [float(np.median(column)) if column else 0.0 for column in values],
+                        "availability": [int(bool(column)) for column in values], "sample_count": len(samples)}
+    return priors
+
+
 def _copy_sample(sample: Mapping[str, Any]) -> dict[str, Any]:
     out = dict(sample)
     for key in ("rgb", "depth", "nir"):

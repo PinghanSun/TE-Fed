@@ -48,7 +48,7 @@ def main():
             torch.cuda.synchronize(device)
         start=time.perf_counter()
         sample=prepared_sample(record,cfg)
-        assessment=assess_frame(model,router,sample,state,calibration,cfg,experts=expert)
+        assessment=assess_frame(model,router,sample,state,calibration,cfg,experts=expert,for_evaluation=True)
         if cuda:
             torch.cuda.synchronize(device)
         elapsed=(time.perf_counter()-start)*1000

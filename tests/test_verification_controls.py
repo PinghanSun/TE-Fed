@@ -43,6 +43,17 @@ class FrozenVerificationTests(unittest.TestCase):
         self.assertEqual(measured[0],.5)
         self.assertEqual(rows,before)
 
+    def test_dimension_failure_is_specific_to_the_stored_route(self):
+        rows,states=self.inputs()
+        frozen=rows[0]["frozen_verification_inputs"]
+        frozen["n_classes"]=2
+        frozen["expert_outputs"]["1"]=[detection((.8,.1,.1))]
+        result=compare_frozen_verification(rows,states,run_seed=8)
+        stored=result["events"]["stored"][0]
+        self.assertEqual(stored["verification"]["first_failed_gate"],"invalid_posterior_dimension")
+        self.assertIsNone(stored["renderer_target_observation"])
+        self.assertEqual(result["summary"]["current"]["retained_count"],1)
+
     def test_current_missing_anchor_is_recorded_as_failure(self):
         rows,states=self.inputs()
         rows[0]["frozen_verification_inputs"]["current_reference"]=None

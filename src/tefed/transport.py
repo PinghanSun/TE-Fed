@@ -26,7 +26,9 @@ def execution_identity():
     from pathlib import Path
     from . import __version__
     root = Path(__file__).resolve().parent
-    sources = {path.name: hashlib.sha256(path.read_bytes()).hexdigest() for path in sorted(root.glob('*.py'))}
+    # Python reads source with universal newlines, including on mixed Windows/Linux deployments.
+    sources = {path.name: hashlib.sha256(path.read_text(encoding='utf-8').encode('utf-8')).hexdigest()
+               for path in sorted(root.glob('*.py'))}
     return {'package_version': __version__, 'source_sha256': payload_digest(sources),
             'dependencies': {name: importlib.metadata.version(name) for name in ('torch', 'torchvision', 'ultralytics', 'numpy')}}
 
