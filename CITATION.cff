@@ -3,12 +3,8 @@ message: "If you use TE-Fed, please cite this software."
 type: software
 title: "TE-Fed"
 authors:
-  - family-names: Sun
-    given-names: Pinghan
-  - family-names: Jin
-    given-names: Wenquan
+  - name: TE-Fed contributors
 version: 2.6.5.dev5
-repository-code: "https://github.com/PinghanSun/TE-Fed"
 license: AGPL-3.0-only
 keywords:
   - federated learning

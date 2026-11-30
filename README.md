@@ -2,6 +2,8 @@
 
 Federated multimodal object detection.
 
+Datasets · [Tomato (ScienceDB)](https://doi.org/10.57760/sciencedb.j00001.00946) · [DroneVehicle (VisDrone)](https://github.com/VisDrone/DroneVehicle)
+
 ```mermaid
 flowchart LR
     C[Candidate] -->|qualified| L[Local training]

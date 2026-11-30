@@ -7,7 +7,7 @@ name = "te-fed-experiments"
 version = "2.6.5.dev5"
 description = "TE-Fed reference implementation for federated semi-supervised multimodal object detection"
 readme = "README.md"
-authors = [{name = "Pinghan Sun"}, {name = "Wenquan Jin"}]
+authors = [{name = "TE-Fed contributors"}]
 requires-python = ">=3.12,<3.13"
 license = {text = "AGPL-3.0-only"}
 dependencies = ["numpy==2.3.5", "Pillow==12.3.0"]
@@ -18,10 +18,6 @@ cpu = ["torch==2.5.1", "torchvision==0.20.1", "ultralytics==8.4.0", "scipy>=1.11
 
 [project.scripts]
 tefed = "tefed.cli:main"
-
-[project.urls]
-Repository = "https://github.com/PinghanSun/TE-Fed"
-Issues = "https://github.com/PinghanSun/TE-Fed/issues"
 
 [tool.setuptools.packages.find]
 where = ["src"]

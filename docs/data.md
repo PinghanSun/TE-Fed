@@ -2,7 +2,7 @@
 
 | Dataset | Source | Inputs | Configuration |
 | --- | --- | --- | --- |
-| Tomato | [Zhang et al., China Scientific Data (2025)](https://doi.org/10.11922/11-6035.csd.2023.0154.zh) | RGB, depth, NIR | [tomato.toml](../configs/tomato.toml) |
+| Tomato | [ScienceDB dataset](https://doi.org/10.57760/sciencedb.j00001.00946) · [Data paper](https://doi.org/10.11922/11-6035.csd.2023.0154.zh) | RGB, depth, NIR | [tomato.toml](../configs/tomato.toml) |
 | DroneVehicle | [VisDrone/DroneVehicle](https://github.com/VisDrone/DroneVehicle) | RGB, IR | [dronevehicle.toml](../configs/dronevehicle.toml) |
 
 Download images from the providers and keep datasets outside the repository. Dataset samples retain their providers' usage terms.
